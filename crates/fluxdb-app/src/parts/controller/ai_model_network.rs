@@ -63,6 +63,10 @@ pub fn test_ai_model(
     // 测试数据不包含用户上下文；决策协议使用真实 Choice 请求。
     let agent = ai_agent(std::time::Duration::from_millis(crate::MODEL_REQUEST_TIMEOUT_MS));
 
+    // 连接测试沿用表单里的输出上限；未填时保留最小请求的短上限。
+    // 思考型模型默认会先把 token 花在思考上，短上限可能留不出正文。
+    let test_max_tokens = ai_test_max_tokens(protocol, view.max_output_tokens);
+
     // ureq 未启用 json feature，这里自行序列化并显式带 Content-Type。
     let body = if protocol == "system-one" {
         serde_json::json!({
@@ -78,20 +82,20 @@ pub fn test_ai_model(
         serde_json::json!({
             "model": view.model,
             "input": "只回复 ok",
-            "max_output_tokens": 128,
+            "max_output_tokens": test_max_tokens,
             "stream": false,
         })
     } else if protocol == "anthropic-messages" {
         serde_json::json!({
             "model": view.model,
-            "max_tokens": 8,
+            "max_tokens": test_max_tokens,
             "messages": [{ "role": "user", "content": "你好" }],
         })
     } else {
         serde_json::json!({
             "model": view.model,
             "messages": [{ "role": "user", "content": "你好" }],
-            "max_tokens": 8,
+            "max_tokens": test_max_tokens,
             "stream": false,
         })
     };
@@ -145,6 +149,14 @@ pub fn test_ai_model(
             ))
         }
     }
+}
+
+/// 连接测试的输出上限：表单配置优先，未填时保持原先各协议的短上限。
+fn ai_test_max_tokens(protocol: &str, configured: Option<i64>) -> i64 {
+    configured.unwrap_or(match protocol {
+        "openai-responses" => 128,
+        _ => 8,
+    })
 }
 
 /// 记录一次连接探测结果（运行时元数据，不改配置 revision）。
@@ -548,4 +560,23 @@ pub fn parse_ai_model_capabilities(
         ));
     }
     Ok(unique)
+}
+
+#[cfg(test)]
+mod ai_model_network_tests {
+    use super::*;
+
+    #[test]
+    fn connection_test_uses_the_configured_output_limit() {
+        for protocol in ["openai-compatible", "openai-responses", "anthropic-messages"] {
+            assert_eq!(ai_test_max_tokens(protocol, Some(4096)), 4096, "{protocol}");
+        }
+    }
+
+    #[test]
+    fn connection_test_keeps_the_short_limit_when_unset() {
+        assert_eq!(ai_test_max_tokens("openai-compatible", None), 8);
+        assert_eq!(ai_test_max_tokens("anthropic-messages", None), 8);
+        assert_eq!(ai_test_max_tokens("openai-responses", None), 128);
+    }
 }
